@@ -35,6 +35,35 @@ router.get('/customer/:customerId', async (req, res) => {
   }
 });
 
+// 🆕 Бүх идэвхтэй/хэтэрсэн зээлийн жагсаалт, хуудаслагдсан
+// (⚠️ /:loanNumber-ээс ӨМНӨ бичигдсэн байх ёстой, эс тэгвэл
+//  "active"/"overdue" гэдгийг loanNumber гэж андуурна)
+// GET /api/loans/active?page=1&limit=500
+// GET /api/loans/overdue?page=1&limit=500
+router.get('/active', async (req, res) => {
+  try {
+    const page = Math.max(1, parseInt(req.query.page) || 1);
+    const limit = Math.min(1000, Math.max(1, parseInt(req.query.limit) || 500));
+    const loans = await db.getAllLoansPaged({ overdueOnly: false, limit, offset: (page - 1) * limit });
+    res.json({ success: true, page, limit, count: loans.length, hasMore: loans.length === limit, loans });
+  } catch (err) {
+    console.error('Алдаа:', err);
+    res.status(500).json({ error: 'Серверийн алдаа' });
+  }
+});
+
+router.get('/overdue', async (req, res) => {
+  try {
+    const page = Math.max(1, parseInt(req.query.page) || 1);
+    const limit = Math.min(1000, Math.max(1, parseInt(req.query.limit) || 500));
+    const loans = await db.getAllLoansPaged({ overdueOnly: true, limit, offset: (page - 1) * limit });
+    res.json({ success: true, page, limit, count: loans.length, hasMore: loans.length === limit, loans });
+  } catch (err) {
+    console.error('Алдаа:', err);
+    res.status(500).json({ error: 'Серверийн алдаа' });
+  }
+});
+
 router.get('/:loanNumber', async (req, res) => {
   try {
     const loan = await db.getLoanByNumber(req.params.loanNumber);

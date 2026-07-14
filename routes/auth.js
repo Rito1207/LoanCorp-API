@@ -13,8 +13,41 @@
 // (дараагийн route-ууд хэн ирснийг мэднэ — "хольж хутгахгүй")
 // ═══════════════════════════════════════════════════
 
+const crypto = require('crypto');
 const db = require('../database/db');
 const { hashApiKey, extractKey } = require('../services/apiKeys');
+
+// ── Timing-safe string харьцуулалт ─────────────────
+function timingSafeEquals(a, b) {
+  const bufA = Buffer.from(String(a));
+  const bufB = Buffer.from(String(b));
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
+// ── SCOPE шаардах middleware (authenticate-ийн ДАРАА залгана) ──
+// Жишээ:
+//   router.patch('/:type/:id/approve', requireScope('approve'), ...)
+//   app.get('/api/partners', authenticate, requireScope('admin'), ...)
+//
+// Ингэснээр:
+//   - chatbot-ийн key (read,write) → pending үүсгэж чадна, approve ЧАДАХГҮЙ
+//   - нягтлангийн key (read,write,approve) → баталгаажуулж чадна
+//   - зөвхөн admin scope-той key → партнер удирдана
+// Шинэ scope-той партнерыг register-partner.js-ээр бүртгэнэ:
+//   node register-partner.js accountant "Нягтлан" a@corp.mn 60 read,write,approve
+function requireScope(scope) {
+  return (req, res, next) => {
+    const scopes = String(req.partner?.scopes || '');
+    if (!scopes.split(',').map(s => s.trim()).includes(scope)) {
+      return res.status(403).json({
+        error: 'Эрх хүрэлцэхгүй',
+        message: `Энэ үйлдэлд '${scope}' эрх шаардлагатай. Таны эрх: ${scopes || 'байхгүй'}`
+      });
+    }
+    next();
+  };
+}
 
 // ── Rate limit тоолуур (санах ойд, партнер тус бүрээр) ──
 // { partnerId: { count, resetAt } }
@@ -99,7 +132,8 @@ async function authenticate(req, res, next) {
   }
 
   // ── 2. ХУУЧИН API_TOKEN (chatbot) — backward compatible ──
-  if (key === process.env.API_TOKEN) {
+  // Timing-safe харьцуулалт (=== нь тэмдэгт бүрээр таарах хугацааг задалдаг)
+  if (process.env.API_TOKEN && timingSafeEquals(key, process.env.API_TOKEN)) {
     req.partner = {
       partner_id: 'legacy_chatbot',
       name: 'Chatbot (legacy token)',
@@ -134,4 +168,4 @@ async function logRequest(req, res, partnerId, forcedStatus) {
   }
 }
 
-module.exports = { authenticate };
+module.exports = { authenticate, requireScope };

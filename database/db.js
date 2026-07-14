@@ -14,7 +14,11 @@ const pool = new Pool({
   connectionString: process.env.DATABASE_URL,
   ssl: process.env.NODE_ENV === 'production'
     ? { rejectUnauthorized: false }
-    : false
+    : false,
+  // Scale: (instance тоо × max) < PostgreSQL max_connections байх ёстой
+  max: parseInt(process.env.PG_POOL_MAX) || 10,
+  idleTimeoutMillis: 30000,
+  connectionTimeoutMillis: 5000
 });
 
 pool.on('connect', () => {
@@ -287,6 +291,27 @@ module.exports = {
     );
   },
 
+  // 🆕 Бүх зээлийн жагсаалт, хуудаслагдсан (chatbot Excel экспортод)
+  // overdueOnly=false → status='active' (getStats-тай ижил тодорхойлолт)
+  // overdueOnly=true  → overdue_days > 0 (getStats-тай ижил тодорхойлолт)
+  async getAllLoansPaged({ overdueOnly = false, limit = 500, offset = 0 } = {}) {
+    // Хаагдсан зээл overdue_days>0 үлдсэн ч "хэтэрсэн" тайланд орох ёсгүй
+    const where = overdueOnly
+      ? "WHERE l.overdue_days > 0 AND l.status <> 'closed'"
+      : "WHERE l.status = 'active'";
+    return await dbAll(
+      `SELECT l.loan_number, l.amount, l.remaining_balance, l.monthly_payment,
+              l.due_date, l.overdue_days, l.status,
+              c.name AS customer_name, c.register_number, c.phone
+       FROM loans l
+       JOIN customers c ON c.customer_id = l.customer_id
+       ${where}
+       ORDER BY l.id ASC
+       LIMIT $1 OFFSET $2`,
+      [limit, offset]
+    );
+  },
+
   // Төлбөрийн түүх
   async getPaymentHistory(loanNumber) {
     return await dbAll(
@@ -343,7 +368,7 @@ module.exports = {
       dbGet('SELECT COUNT(*)::int as c FROM customers'),
       dbGet('SELECT COUNT(*)::int as c FROM loans'),
       dbGet("SELECT COUNT(*)::int as c FROM loans WHERE status = 'active'"),
-      dbGet('SELECT COUNT(*)::int as c FROM loans WHERE overdue_days > 0'),
+      dbGet("SELECT COUNT(*)::int as c FROM loans WHERE overdue_days > 0 AND status <> 'closed'"),
       dbGet("SELECT COUNT(*)::int as c FROM new_applications WHERE status = 'pending'"),
       dbGet('SELECT COUNT(*)::int as c FROM extension_history'),
       dbGet('SELECT COUNT(*)::int as c FROM closure_history')

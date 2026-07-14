@@ -1,7 +1,7 @@
 require('dotenv').config();
 const express = require('express');
 const cors = require('cors');
-const { authenticate } = require('./routes/auth');
+const { authenticate, requireScope } = require('./routes/auth');
 const customersRouter = require('./routes/customers');
 const loansRouter = require('./routes/loans');
 const transactionsRouter = require('./routes/transactions');
@@ -42,6 +42,8 @@ app.get('/api/docs', (req, res) => {
       'GET /api/customers/:customerId': 'Нэг харилцагчийн дэлгэрэнгүй',
       'PATCH /api/customers/:customerId': 'Харилцагчийн мэдээлэл засах',
       'GET /api/loans/customer/:customerId': 'Тухайн хэрэглэгчийн зээлүүд',
+      'GET /api/loans/active?page=&limit=': 'Бүх идэвхтэй зээл, хуудаслагдсан',
+      'GET /api/loans/overdue?page=&limit=': 'Бүх хугацаа хэтэрсэн зээл, хуудаслагдсан',
       'GET /api/loans/:loanNumber': 'Тодорхой зээлийн мэдээлэл',
       'POST /api/transactions/extension': 'Зээл сунгах',
       'POST /api/transactions/closure': 'Зээл хаах',
@@ -75,7 +77,7 @@ app.get('/api/stats', authenticate, async (req, res) => {
 // ═══════════════════════════════════════════════════
 
 // Бүх партнерын жагсаалт (admin зориулалттай)
-app.get('/api/partners', authenticate, async (req, res) => {
+app.get('/api/partners', authenticate, requireScope('admin'), async (req, res) => {
   try {
     const partners = await db.getAllPartners();
     res.json({ success: true, count: partners.length, partners });
@@ -86,7 +88,7 @@ app.get('/api/partners', authenticate, async (req, res) => {
 });
 
 // Тодорхой партнерын хүсэлтийн түүх (audit log)
-app.get('/api/partners/:partnerId/logs', authenticate, async (req, res) => {
+app.get('/api/partners/:partnerId/logs', authenticate, requireScope('admin'), async (req, res) => {
   try {
     const logs = await db.getPartnerLogs(req.params.partnerId, 50);
     res.json({ success: true, partner_id: req.params.partnerId, logs });
@@ -97,7 +99,7 @@ app.get('/api/partners/:partnerId/logs', authenticate, async (req, res) => {
 });
 
 // Партнерыг идэвхгүй/идэвхтэй болгох
-app.patch('/api/partners/:partnerId/status', authenticate, async (req, res) => {
+app.patch('/api/partners/:partnerId/status', authenticate, requireScope('admin'), async (req, res) => {
   try {
     const { is_active } = req.body;
     if (typeof is_active !== 'boolean') {

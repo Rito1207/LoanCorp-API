@@ -1,6 +1,7 @@
 const express = require('express');
 const router = express.Router();
 const db = require('../database/db');
+const { requireScope } = require('./auth');
 
 // ═══════════════════════════════════════════════════
 // ХҮСЭЛТ ХАДГАЛАХ (chatbot-аас ирнэ)
@@ -116,7 +117,10 @@ router.get('/:type', async (req, res) => {
 //   Нягтлан зээлийг баталгаажуулахад дуудна.
 //   extension → зээлийн due_date сунгана
 //   closure   → зээлийг хаана
-router.patch('/:type/:id/approve', async (req, res) => {
+// ⚠️ Approve нь зээлийн бодит хугацаа/статус өөрчилдөг САНХҮҮГИЙН үйлдэл.
+// Энгийн 'write' эрхээр хийхийг хориглож, тусгай 'approve' scope шаардана.
+// (chatbot-ийн key задарсан ч зээл сунгаж/хааж чадахгүй.)
+router.patch('/:type/:id/approve', requireScope('approve'), async (req, res) => {
   try {
     const { type, id } = req.params;
     if (!['extension', 'closure', 'application'].includes(type)) {
