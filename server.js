@@ -129,7 +129,9 @@ app.use((req, res) => {
   res.status(404).json({ error: 'Route олдсонгүй', path: req.path });
 });
 
-app.listen(PORT, () => {
+// exclusive: true — Windows дээр өөр процесс портыг эзэлсэн байхад
+// чимээгүй "амжилттай" bind болдог алдаанаас сэргийлнэ (SO_EXCLUSIVEADDRUSE)
+const server = app.listen({ port: PORT, exclusive: true }, () => {
   console.log('\n╔═══════════════════════════════════════════╗');
   console.log('║      🏦 LoanCorp API Server v2.0          ║');
   console.log('╠═══════════════════════════════════════════╣');
@@ -137,4 +139,16 @@ app.listen(PORT, () => {
   console.log(`║  🤝 Партнер API key систем идэвхтэй`);
   console.log(`║  📋 Docs: http://localhost:${PORT}/api/docs`);
   console.log('╚═══════════════════════════════════════════╝\n');
+});
+
+// Порт эзлэгдсэн үед тодорхой алдаа хэвлээд гарна
+server.on('error', (err) => {
+  if (err.code === 'EADDRINUSE') {
+    console.error(`\n❌ Порт ${PORT} өөр процесс эзэлж байна!`);
+    console.error(`   Шалгах:   netstat -ano | findstr :${PORT}`);
+    console.error(`   Унтраах:  taskkill /PID <дугаар> /F\n`);
+  } else {
+    console.error('❌ Сервер асаахад алдаа:', err.message);
+  }
+  process.exit(1);
 });

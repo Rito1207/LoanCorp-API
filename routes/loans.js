@@ -1,6 +1,24 @@
 const express = require('express');
 const router = express.Router();
+const path = require('path');
+const fs = require('fs');
 const db = require('../database/db');
+
+// ═══════════════════════════════════════════════════
+// 📄 ЗЭЭЛИЙН БАРИМТУУД (гэрээ, эргэн төлөлтийн хуваарь)
+// documents/<loan_number>/{contract|schedule}.pdf гэсэн
+// бүтцээр хадгалагдана. Chatbot эндээс татаж харилцагчид өгнө.
+// ═══════════════════════════════════════════════════
+const DOCS_ROOT = path.join(__dirname, '..', 'documents');
+const DOC_TYPES = {
+  contract: 'Зээлийн гэрээ',
+  schedule: 'Эргэн төлөлтийн хуваарь'
+};
+
+// Path traversal-аас хамгаалах: зээлийн дугаар зөвхөн энгийн тэмдэгт
+function isSafeLoanNumber(s) {
+  return /^[A-Za-z0-9_-]{1,40}$/.test(s);
+}
 
 router.get('/customer/:customerId', async (req, res) => {
   try {
@@ -58,6 +76,50 @@ router.get('/overdue', async (req, res) => {
     const limit = Math.min(1000, Math.max(1, parseInt(req.query.limit) || 500));
     const loans = await db.getAllLoansPaged({ overdueOnly: true, limit, offset: (page - 1) * limit });
     res.json({ success: true, page, limit, count: loans.length, hasMore: loans.length === limit, loans });
+  } catch (err) {
+    console.error('Алдаа:', err);
+    res.status(500).json({ error: 'Серверийн алдаа' });
+  }
+});
+
+// Зээлийн баримтуудын жагсаалт
+// GET /api/loans/:loanNumber/documents
+router.get('/:loanNumber/documents', async (req, res) => {
+  try {
+    const { loanNumber } = req.params;
+    if (!isSafeLoanNumber(loanNumber)) {
+      return res.status(400).json({ error: 'Зээлийн дугаар буруу' });
+    }
+    const dir = path.join(DOCS_ROOT, loanNumber);
+    const documents = [];
+    for (const [type, name] of Object.entries(DOC_TYPES)) {
+      if (fs.existsSync(path.join(dir, `${type}.pdf`))) {
+        documents.push({ type, name, filename: `${loanNumber}_${name}.pdf` });
+      }
+    }
+    res.json({ success: true, loan_number: loanNumber, count: documents.length, documents });
+  } catch (err) {
+    console.error('Алдаа:', err);
+    res.status(500).json({ error: 'Серверийн алдаа' });
+  }
+});
+
+// Нэг баримтыг татах (PDF stream)
+// GET /api/loans/:loanNumber/documents/:type   (type: contract | schedule)
+router.get('/:loanNumber/documents/:type', async (req, res) => {
+  try {
+    const { loanNumber, type } = req.params;
+    if (!isSafeLoanNumber(loanNumber) || !DOC_TYPES[type]) {
+      return res.status(400).json({ error: 'Хүсэлт буруу' });
+    }
+    const filePath = path.join(DOCS_ROOT, loanNumber, `${type}.pdf`);
+    if (!fs.existsSync(filePath)) {
+      return res.status(404).json({ error: 'Баримт олдсонгүй' });
+    }
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition',
+      `attachment; filename="${encodeURIComponent(`${loanNumber}_${DOC_TYPES[type]}.pdf`)}"`);
+    fs.createReadStream(filePath).pipe(res);
   } catch (err) {
     console.error('Алдаа:', err);
     res.status(500).json({ error: 'Серверийн алдаа' });
