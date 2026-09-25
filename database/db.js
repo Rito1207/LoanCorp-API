@@ -55,6 +55,10 @@ async function dbRun(sql, params = []) {
 // ═══════════════════════════════════════════════════
 
 module.exports = {
+  // Түүхий pool — idempotency давхарга өөрийн хүснэгтээ үүсгэхэд,
+  // мөн /health endpoint DB амьд эсэхийг шалгахад ашиглана
+  pool,
+
   // ═════════════════════════════════════════════════
   // 🤝 ПАРТНЕР (API KEY) ФУНКЦУУД
   // ═════════════════════════════════════════════════
@@ -275,18 +279,33 @@ module.exports = {
 
   // Тухайн хэрэглэгчийн зээлүүд
   async getLoansByCustomer(customerId) {
+    // ⚠️ overdue_days-ийг ХАДГАЛСАН баганаас БИШ, өнөөдрийн огноогоор
+    //    ШИНЭЭР тооцно. Өмнө нь багана хөлдчихсөн байсан тул 45 хоног
+    //    хэтэрсэн хүнд хуучин тоогоор алданги хэлэгдэж байв — chatbot-ын
+    //    хэлдэг бүх санхүүгийн тоо энэ утгаас хамаардаг.
+    //    (Postgres драйвер давхардсан баганад СҮҮЛИЙНХИЙГ авдаг тул
+    //     тооцсон утга нь хадгалсныг дарж бичнэ.)
     return await dbAll(
-      `SELECT * FROM loans 
-       WHERE customer_id = $1 
-       ORDER BY status DESC, due_date ASC`,
+      `SELECT l.*,
+              CASE WHEN l.status = 'closed' THEN 0
+                   ELSE GREATEST(0, (CURRENT_DATE - l.due_date))::int
+              END AS overdue_days
+       FROM loans l
+       WHERE l.customer_id = $1
+       ORDER BY l.status DESC, l.due_date ASC`,
       [customerId]
     );
   },
 
   // Зээлийн дугаараар хайх
   async getLoanByNumber(loanNumber) {
+    // overdue_days мөн шинээр тооцно (дээрхтэй ижил шалтгаан)
     return await dbGet(
-      'SELECT * FROM loans WHERE loan_number = $1',
+      `SELECT l.*,
+              CASE WHEN l.status = 'closed' THEN 0
+                   ELSE GREATEST(0, (CURRENT_DATE - l.due_date))::int
+              END AS overdue_days
+       FROM loans l WHERE l.loan_number = $1`,
       [loanNumber]
     );
   },
@@ -297,11 +316,15 @@ module.exports = {
   async getAllLoansPaged({ overdueOnly = false, limit = 500, offset = 0 } = {}) {
     // Хаагдсан зээл overdue_days>0 үлдсэн ч "хэтэрсэн" тайланд орох ёсгүй
     const where = overdueOnly
-      ? "WHERE l.overdue_days > 0 AND l.status <> 'closed'"
+      ? "WHERE (CURRENT_DATE - l.due_date) > 0 AND l.status <> 'closed'"
       : "WHERE l.status = 'active'";
     return await dbAll(
       `SELECT l.loan_number, l.amount, l.remaining_balance, l.monthly_payment,
-              l.due_date, l.overdue_days, l.status,
+              l.due_date,
+              CASE WHEN l.status = 'closed' THEN 0
+                   ELSE GREATEST(0, (CURRENT_DATE - l.due_date))::int
+              END AS overdue_days,
+              l.status,
               c.name AS customer_name, c.register_number, c.phone
        FROM loans l
        JOIN customers c ON c.customer_id = l.customer_id
@@ -432,10 +455,15 @@ module.exports = {
 
   // Зээл сунгагдахад due_date болон хугацааг шинэчлэх
   async applyExtensionToLoan(loanNumber, months) {
+    // ⚠️ next_payment_date-ийг мөн урагшлуулна — өмнө нь өнгөрсөн огноо
+    //    заасаар үлдэж, "дараагийн төлбөр: 3 сарын өмнө" гэж харагддаг байв.
     return await dbRun(
       `UPDATE loans
        SET due_date = (due_date::date + make_interval(months => $2::int)),
            total_months = total_months + $2::int,
+           next_payment_date = GREATEST(
+             COALESCE(next_payment_date, CURRENT_DATE),
+             (CURRENT_DATE + make_interval(months => 1))::date),
            overdue_days = 0, status = 'active'
        WHERE loan_number = $1 RETURNING id`,
       [loanNumber, months]

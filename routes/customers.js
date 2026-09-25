@@ -12,6 +12,7 @@
 const express = require('express');
 const router = express.Router();
 const db = require('../database/db');
+const { requireScope } = require('./auth');
 
 // ───────────────────────────────────────────────────
 // Туслах: customer объектыг API-д тохирох форматаар буцаах
@@ -39,7 +40,8 @@ router.get('/search', async (req, res) => {
   try {
     const query = req.query.q;
 
-    if (!query) {
+    // ⚠️ q массив хэлбэрээр ирвэл (?q=a&q=b) доорх .toUpperCase унадаг байв
+    if (!query || typeof query !== 'string' || !query.trim()) {
       return res.status(400).json({ error: 'q (хайлтын утга) хэрэгтэй' });
     }
 
@@ -72,7 +74,10 @@ router.get('/search', async (req, res) => {
 // GET /api/customers/list?classification=A       — Ангилалаар шүүх
 // GET /api/customers/list?limit=100&offset=0     — Хуудаслалт
 // ═══════════════════════════════════════════════════
-router.get('/list', async (req, res) => {
+// ⚠️ Бүх харилцагчийн жагсаалт (нэр, регистр, утас) — энгийн read
+//    түлхүүрээр өмнө нь бүхлээрээ татагдах боломжтой байв. Одоо
+//    зөвхөн админ эрхтэй түлхүүрт нээлттэй.
+router.get('/list', requireScope('admin'), async (req, res) => {
   try {
     const branch = req.query.branch;
     const classification = req.query.classification;

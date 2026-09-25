@@ -9,6 +9,71 @@ const db = require('../database/db');
 // documents/<loan_number>/{contract|schedule}.pdf гэсэн
 // бүтцээр хадгалагдана. Chatbot эндээс татаж харилцагчид өгнө.
 // ═══════════════════════════════════════════════════
+const policyStore = require('../services/policyStore');
+
+// ═══════════════════════════════════════════════════════════════
+// 💰 АЛДАНГИ — БАЙГУУЛЛАГЫН БҮРТГЭСЭН ДҮРМЭЭС тооцно
+// ═══════════════════════════════════════════════════════════════
+// ⚠️ Өмнө нь API алданги ОГТ буцаадаггүй байсан тул chatbot өөрийн
+//    хатуу бичсэн шатлалаар тооцдог байв — байгууллагын бодит
+//    дүрэмтэй зөрөх эрсдэлтэй. Одоо НЭГ эх сурвалж: энд,
+//    байгууллагын loan_policies дүрмээс.
+//    Дүрэм бүртгэгдээгүй бол configured:false, amount:null —
+//    ТААМАГЛАЖ тооцохгүй, chatbot ч таамаглан хэлэхгүй.
+async function computePenalty(loan) {
+  const overdue = Number(loan.overdue_days) || 0;
+  const base = { configured: false, amount: null, overdue_days: overdue };
+  if (overdue <= 0) return { ...base, amount: 0 };
+
+  let rules;
+  try {
+    rules = (await policyStore.getAll()).values || {};
+  } catch (err) {
+    return base;                       // дүрэм уншигдахгүй — таамаглахгүй
+  }
+
+  const dailyRate = rules['penalty.dailyRate'];       // 0.005 = өдөрт 0.5%
+  const graceDays = Number(rules['penalty.graceDays']) || 0;
+  if (dailyRate == null || !Number.isFinite(Number(dailyRate))) return base;
+
+  const chargeDays = Math.max(0, overdue - graceDays);
+  // Алдангийн суурь: хугацаа хэтэрсэн үлдэгдэл
+  const amount = Math.round(Number(loan.remaining_balance || 0) *
+                            Number(dailyRate) * chargeDays);
+  return {
+    configured: true,
+    amount,
+    daily_rate: Number(dailyRate),
+    grace_days: graceDays,
+    charge_days: chargeDays,
+    overdue_days: overdue
+  };
+}
+
+// Нэг зээлийг баяжуулах (жагсаалт/дэлгэрэнгүй хоёулаа ашиглана)
+async function enrichLoan(loan) {
+  // ⚠️ COALESCE: monthly_rate NULL үед өмнө нь NaN → totalToClose null
+  //    болж алга болдог байв
+  const rate = Number(loan.monthly_rate) || 0;
+  const remaining = Number(loan.remaining_balance) || 0;
+  const currentMonthInterest = Math.round(remaining * rate);
+  const penalty = await computePenalty(loan);
+
+  return {
+    ...loan,
+    currentMonthInterest,
+    penalty,
+    // ⚠️ Өмнө нь алданги ороогүй тул хэтэрсэн зээлийг хаах дүн
+    //    ДУТУУ хэлэгддэг байв — харилцагч дутуу төлөөд зээл нь
+    //    хаагдалгүй үлдэх эрсдэл.
+    totalToClose: remaining + currentMonthInterest + (penalty.amount || 0),
+    totalPaid: Number(loan.amount || 0) - remaining,
+    // Сунгалтын дараа сөрөг гарч болдог байсныг хязгаарлана
+    remainingMonths: Math.max(0,
+      Number(loan.total_months || 0) - Number(loan.paid_months || 0))
+  };
+}
+
 const DOCS_ROOT = path.join(__dirname, '..', 'documents');
 const DOC_TYPES = {
   contract: 'Зээлийн гэрээ',
@@ -23,25 +88,22 @@ function isSafeLoanNumber(s) {
 router.get('/customer/:customerId', async (req, res) => {
   try {
     const loans = await db.getLoansByCustomer(req.params.customerId);
-    
+
     if (!loans || loans.length === 0) {
+      // ⚠️ "Зээлгүй харилцагч" ба "ОГТ БАЙХГҮЙ харилцагч" хоёр ӨӨР.
+      //    Өмнө нь хоёуланд нь 200 + хоосон жагсаалт буцдаг байсан тул
+      //    буруу ID-гаар асуухад chatbot "танд зээл байхгүй" гэж
+      //    хэлэх эрсдэлтэй байв. Одоо байхгүй харилцагчид 404.
+      const customer = await db.findCustomerById(req.params.customerId)
+        .catch(() => null);
+      if (!customer) {
+        return res.status(404).json({ error: 'Харилцагч олдсонгүй' });
+      }
       return res.json({ success: true, loans: [], count: 0 });
     }
-    
-    const enriched = loans.map(loan => {
-      const currentMonthInterest = Math.round(loan.remaining_balance * loan.monthly_rate);
-      const totalToClose = loan.remaining_balance + currentMonthInterest;
-      const totalPaid = loan.amount - loan.remaining_balance;
-      
-      return {
-        ...loan,
-        currentMonthInterest,
-        totalToClose,
-        totalPaid,
-        remainingMonths: loan.total_months - loan.paid_months
-      };
-    });
-    
+
+    const enriched = await Promise.all(loans.map(enrichLoan));
+
     res.json({
       success: true,
       count: loans.length,
@@ -132,23 +194,18 @@ router.get('/:loanNumber', async (req, res) => {
     if (!loan) {
       return res.status(404).json({ error: 'Зээл олдсонгүй' });
     }
-    
-    const currentMonthInterest = Math.round(loan.remaining_balance * loan.monthly_rate);
-    const totalToClose = loan.remaining_balance + currentMonthInterest;
+
+    const enriched = await enrichLoan(loan);
     const payments = await db.getPaymentHistory(req.params.loanNumber);
-    
+
     res.json({
       success: true,
-      loan: {
-        ...loan,
-        currentMonthInterest,
-        totalToClose,
-        totalPaid: loan.amount - loan.remaining_balance,
-        remainingMonths: loan.total_months - loan.paid_months,
-        recentPayments: payments
-      }
+      loan: { ...enriched, recentPayments: payments }
     });
   } catch (err) {
+    // ⚠️ Энэ catch өмнө нь ЛОГГҮЙ байсан — дэлгэрэнгүйн 500 алдаанууд
+    //    хаанаас ч харагдахгүй байв
+    console.error('Зээлийн дэлгэрэнгүй алдаа:', err);
     res.status(500).json({ error: 'Серверийн алдаа' });
   }
 });

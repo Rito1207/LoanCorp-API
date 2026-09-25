@@ -36,10 +36,23 @@ function timingSafeEquals(a, b) {
 //   - зөвхөн admin scope-той key → партнер удирдана
 // Шинэ scope-той партнерыг register-partner.js-ээр бүртгэнэ:
 //   node register-partner.js accountant "Нягтлан" a@corp.mn 60 read,write,approve
+// ── Нэгдсэн эрхийн шалгалт ──────────────────────────────────
+// ⚠️ Өмнө нь хоёр өөр шалгалт байсан: нэг нь substring (.includes)
+//    ашигладаг байсан тул 'no-write' гэсэн scope 'write' гэж
+//    тоологддог байв. Одоо ГАНЦ функц, таслалаар задалж шалгана.
+//    'admin' нь бүх эрхийг агуулна — admin scope-той түлхүүр policy
+//    бичих гэхэд 'write' substring олдохгүй түгжигддэг байсныг засав.
+function hasScope(partner, scope) {
+  const scopes = String(partner?.scopes || partner?.allowed_scopes || '')
+    .split(',').map(x => x.trim()).filter(Boolean);
+  if (scopes.includes('admin')) return true;
+  return scopes.includes(scope);
+}
+
 function requireScope(scope) {
   return (req, res, next) => {
-    const scopes = String(req.partner?.scopes || '');
-    if (!scopes.split(',').map(s => s.trim()).includes(scope)) {
+    if (!hasScope(req.partner, scope)) {
+      const scopes = String(req.partner?.scopes || '');
       return res.status(403).json({
         error: 'Эрх хүрэлцэхгүй',
         message: `Энэ үйлдэлд '${scope}' эрх шаардлагатай. Таны эрх: ${scopes || 'байхгүй'}`
@@ -105,7 +118,7 @@ async function authenticate(req, res, next) {
 
       // Scope шалгах (бичих эрхтэй эсэх — POST хүсэлтэд)
       const isWrite = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method);
-      if (isWrite && !partner.allowed_scopes.includes('write')) {
+      if (isWrite && !hasScope(partner, 'write')) {
         await logRequest(req, res, partner.partner_id, 403);
         return res.status(403).json({
           error: 'Эрх хүрэлцэхгүй',
@@ -134,6 +147,16 @@ async function authenticate(req, res, next) {
   // ── 2. ХУУЧИН API_TOKEN (chatbot) — backward compatible ──
   // Timing-safe харьцуулалт (=== нь тэмдэгт бүрээр таарах хугацааг задалдаг)
   if (process.env.API_TOKEN && timingSafeEquals(key, process.env.API_TOKEN)) {
+    // ⚠️ Legacy зам өмнө нь rate limit-гүй байсан — задарсан токеноор
+    //    хязгааргүй хүсэлт илгээж болдог байв. Одоо мөн хязгаартай.
+    const legacyLimit = parseInt(process.env.LEGACY_RATE_LIMIT_PER_MIN) || 120;
+    if (!checkRateLimit('legacy_chatbot', legacyLimit)) {
+      await logRequest(req, res, 'legacy_chatbot', 429);
+      return res.status(429).json({
+        error: 'Хэт олон хүсэлт',
+        message: `Минутэд ${legacyLimit} хүсэлтийн хязгаараас хэтэрлээ. Түр хүлээнэ үү.`
+      });
+    }
     req.partner = {
       partner_id: 'legacy_chatbot',
       name: 'Chatbot (legacy token)',
@@ -168,4 +191,4 @@ async function logRequest(req, res, partnerId, forcedStatus) {
   }
 }
 
-module.exports = { authenticate, requireScope };
+module.exports = { authenticate, requireScope, hasScope };
