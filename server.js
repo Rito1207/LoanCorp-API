@@ -1,4 +1,4 @@
-require('dotenv').config();
+if (!process.env.PORTABLE_DATA_DIR) require('dotenv').config();
 const express = require('express');
 const cors = require('cors');
 const { authenticate, requireScope } = require('./routes/auth');
@@ -234,14 +234,27 @@ app.use((req, res) => {
 
 // exclusive: true — Windows дээр өөр процесс портыг эзэлсэн байхад
 // чимээгүй "амжилттай" bind болдог алдаанаас сэргийлнэ (SO_EXCLUSIVEADDRUSE)
-const server = app.listen({ port: PORT, exclusive: true }, async () => {
+const host = process.env.PORTABLE_DATA_DIR ? '127.0.0.1' : undefined;
+const server = require('node:http').createServer(app);
+function listen() {
+  server.listen({ port: PORT, host, exclusive: true });
+}
+if (db.pool.ready) {
+  db.pool.ready.then(listen).catch(error => {
+    console.error('Portable database:', error.message);
+    process.exit(1);
+  });
+} else {
+  listen();
+}
+server.once('listening', async () => {
   console.log('\n╔═══════════════════════════════════════════╗');
   console.log('║      🏦 LoanCorp API Server v2.0          ║');
   console.log('╠═══════════════════════════════════════════╣');
   console.log(`║  📡 Port: ${PORT}`);
   console.log(`║  🤝 Партнер API key систем идэвхтэй`);
-  console.log(`║  📋 Docs: http://localhost:${PORT}/api/docs`);
-  console.log(`║  ❤️  Health: http://localhost:${PORT}/health`);
+  console.log(`║  📋 Docs: http://${host || 'localhost'}:${PORT}/api/docs`);
+  console.log(`║  ❤️  Health: http://${host || 'localhost'}:${PORT}/health`);
   console.log('╚═══════════════════════════════════════════╝\n');
 
   // 🔁 Давхар бүртгэлээс хамгаалах хүснэгтийг бэлдэнэ
@@ -256,6 +269,7 @@ const server = app.listen({ port: PORT, exclusive: true }, async () => {
   idempotency.cleanup();
   const cleanupTimer = setInterval(() => idempotency.cleanup(), 60 * 60 * 1000);
   if (cleanupTimer.unref) cleanupTimer.unref();
+  if (process.env.PORTABLE_DATA_DIR) process.send?.('ready');
 });
 
 // Порт эзлэгдсэн үед тодорхой алдаа хэвлээд гарна
@@ -269,3 +283,12 @@ server.on('error', (err) => {
   }
   process.exit(1);
 });
+
+if (process.env.PORTABLE_DATA_DIR) {
+  process.once('disconnect', () => {
+    server.close(async () => {
+      await db.pool.end();
+      process.exit(0);
+    });
+  });
+}

@@ -44,3 +44,6 @@ out/
 tmp/
 temp/
 *.tmp
+
+# Portable database and local credentials
+.portable/
